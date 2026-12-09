@@ -16,6 +16,8 @@ dist/
 
 # Données récupérées (volumineuses, régénérables via scrape_ecb.py)
 data/images/
+data/dataset_hf/
+data/etiquetage.db
 
 # Système
 .DS_Store
