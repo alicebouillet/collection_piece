@@ -130,7 +130,11 @@ export function trouverDisque(bitmap) {
   return {
     cx: cx * echelleX,
     cy: cy * echelleY,
-    rayon: rayon * Math.min(echelleX, echelleY),
+    // La détection travaille sur un carré : une photo 4:3 y est déformée et
+    // le disque devient une ellipse. La surface se reconvertit par la moyenne
+    // géométrique des deux échelles — avec Math.min, le rayon est sous-estimé
+    // d'une dizaine de pour cent et le bord de la pièce se trouve rogné.
+    rayon: rayon * Math.sqrt(echelleX * echelleY),
   }
 }
 
