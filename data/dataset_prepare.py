@@ -53,7 +53,9 @@ CODES = {
     "italy": "it", "latvia": "lv", "lithuania": "lt", "luxembourg": "lu",
     "malta": "mt", "monaco": "mc", "netherlands": "nl", "portugal": "pt",
     "san marino": "sm", "slovakia": "sk", "slovenia": "si", "spain": "es",
-    "vatican city": "va", "vatican": "va",
+    "vatican city": "va", "vatican": "va",   
+    "belgio": "be", "cipro": "cy", "finlandia": "fi",
+    "lettonia": "lv", "lituania": "lt", "paesi bassi": "nl",
 }
 
 
