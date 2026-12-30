@@ -96,7 +96,11 @@ export default function App() {
         <p>{session.user.email}</p>
       </header>
 
-      <Avancement pieces={pieces} />
+      <Avancement
+        pieces={pieces}
+        paysActif={filtres.pays}
+        onChoisirPays={(pays) => setFiltres((f) => ({ ...f, pays }))}
+      />
 
       <Filtres valeurs={filtres} onChange={setFiltres} pays={listePays} />
 
@@ -117,6 +121,7 @@ export default function App() {
       {panneauOuvert && (
         <PanneauIdentification
           onFermer={() => setPanneauOuvert(false)}
+          possedees={new Set(pieces.filter((p) => p.possedee).map((p) => p.id))}
           onAjouter={async (candidat) => {
             const piece = pieces.find((p) => p.id === candidat.id)
             if (piece && !piece.possedee) await basculer(piece)

@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import Logement from './Logement'
+import Drapeau from './Drapeau'
 
 /**
  * Les pièces sont regroupées par pays : c'est la façon dont on range une
@@ -31,7 +32,7 @@ export default function Album({ pieces, onBasculer }) {
         return (
           <section key={pays} className="pays-section">
             <header className="pays-entete">
-              <h2>{pays}</h2>
+              <h2><Drapeau pays={pays} />{pays}</h2>
               <span className={possedees === liste.length ? 'pays-complet' : 'pays-compte'}>
                 {possedees} / {liste.length}
               </span>

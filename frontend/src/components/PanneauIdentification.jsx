@@ -2,8 +2,9 @@ import { useRef, useState } from 'react'
 import { VALEURS, libelleValeur } from '../valeurs'
 import { preparer } from '../detourage'
 import Recadrage from './Recadrage'
+import Drapeau from './Drapeau'
 
-export default function PanneauIdentification({ onFermer, onAjouter }) {
+export default function PanneauIdentification({ onFermer, onAjouter, possedees }) {
   const [valeur, setValeur] = useState(null)
   // valeur | attente | recadrage | analyse | resultats | erreur
   const [etat, setEtat] = useState('valeur')
@@ -165,12 +166,18 @@ export default function PanneauIdentification({ onFermer, onAjouter }) {
               </p>
             </div>
 
-            {resultat.candidats.map((c) => (
-              <button key={c.id} className="candidat" onClick={() => onAjouter(c)}>
+            {resultat.candidats.map((c) => {
+              const dejaLa = possedees.has(c.id)
+              return (
+              <button
+                key={c.id}
+                className={`candidat ${dejaLa ? 'candidat-possedee' : 'candidat-manquante'}`}
+                onClick={() => onAjouter(c)}
+              >
                 <img src={`${import.meta.env.BASE_URL}${c.image_url}`} alt="" />
                 <span>
                   <span className="candidat-nom">
-                    {c.pays} · {libelleValeur(c.valeur)}
+                    <Drapeau pays={c.pays} />{c.pays} · {libelleValeur(c.valeur)}
                   </span>
                   <br />
                   <span className="candidat-detail">
@@ -180,9 +187,14 @@ export default function PanneauIdentification({ onFermer, onAjouter }) {
                   <span className="candidat-score">
                     ressemblance {Math.round(c.score * 100)} %
                   </span>
+                  <br />
+                  <span className={`candidat-statut ${dejaLa ? 'possedee' : 'manquante'}`}>
+                    {dejaLa ? '✓ Déjà dans ta collection' : '+ Il te manque — touche pour l’ajouter'}
+                  </span>
                 </span>
               </button>
-            ))}
+              )
+            })}
 
             <button className="secondaire" onClick={() => setEtat('recadrage')}>
               Ajuster le cadrage

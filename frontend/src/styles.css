@@ -471,6 +471,25 @@ button {
   flex: none;
 }
 
+.candidat-possedee {
+  border-color: rgba(127, 191, 140, 0.45);
+}
+
+.candidat-statut {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.candidat-statut.possedee {
+  color: #8fd19e;
+}
+
+.candidat-statut.manquante {
+  color: var(--laiton);
+}
+
 .candidat-nom {
   font-weight: 500;
 }
@@ -594,4 +613,170 @@ button {
 .choix-valeur button:focus-visible {
   border-color: var(--laiton);
   color: var(--laiton);
+}
+
+/* ------------------------------------------------------ statistiques */
+
+.stat-types {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px 30px;
+  margin-top: 16px;
+}
+
+.stat-type {
+  display: grid;
+  grid-template-columns: 120px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.stat-type-nom { color: var(--estompe); }
+.stat-type-part { font-family: var(--serif); font-size: 15px; min-width: 3.2em; text-align: right; }
+
+.stat-jauge {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.stat-jauge-ligne {
+  flex: 1;
+  min-width: 40px;
+  height: 3px;
+  background: var(--feutre-creux);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.stat-jauge-part {
+  display: block;
+  height: 100%;
+  background: var(--laiton);
+}
+
+.stat-jauge-texte {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.stat-sur, .stat-vide { color: var(--estompe); }
+.stat-vide { font-size: 12.5px; }
+
+.stat-pays {
+  margin-top: 18px;
+  border-top: 1px solid rgba(234, 228, 214, 0.12);
+  padding-top: 12px;
+}
+
+.stat-pays summary {
+  cursor: pointer;
+  font-size: 14px;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.stat-pays-resume { color: var(--estompe); font-size: 12.5px; }
+
+.stat-pays summary::-webkit-details-marker { display: none; }
+.stat-pays summary { list-style: none; }
+.stat-pays summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--laiton);
+  border-bottom: 1.5px solid var(--laiton);
+  transform: rotate(-45deg);
+  margin-right: 2px;
+  align-self: center;
+  transition: transform 150ms ease;
+}
+.stat-pays[open] summary::before { transform: rotate(45deg); }
+
+.stat-pays-outils {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  margin: 14px 0 10px;
+  font-size: 13px;
+  color: var(--estompe);
+}
+
+.stat-pays-outils label { display: flex; align-items: center; gap: 8px; }
+
+.stat-pays-outils select {
+  font: inherit;
+  color: var(--parchemin);
+  background: var(--feutre-creux);
+  border: 1px solid rgba(234, 228, 214, 0.14);
+  border-radius: 7px;
+  padding: 5px 8px;
+}
+
+.stat-pays-outils .lien {
+  background: none;
+  border: 0;
+  color: var(--laiton);
+  text-decoration: underline;
+  padding: 0;
+  font-size: 13px;
+}
+
+.stat-table-boite { overflow-x: auto; }
+
+.stat-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.stat-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--estompe);
+  font-size: 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(234, 228, 214, 0.14);
+}
+
+.stat-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(234, 228, 214, 0.07);
+  vertical-align: middle;
+}
+
+.stat-table td:nth-child(2), .stat-table td:nth-child(3) { width: 32%; }
+
+.stat-table tbody tr { cursor: pointer; }
+.stat-table tbody tr:hover { background: rgba(234, 228, 214, 0.04); }
+.stat-table tbody tr.stat-actif { background: rgba(195, 154, 75, 0.12); }
+.stat-table tbody tr.stat-actif .stat-nom { color: var(--laiton); }
+
+.stat-nom { white-space: nowrap; }
+.stat-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stat-complet { color: var(--laiton); }
+
+@media (max-width: 560px) {
+  .stat-type { grid-template-columns: 110px 1fr; }
+  .stat-type-part { display: none; }
+  .stat-table td:nth-child(2), .stat-table td:nth-child(3) { width: auto; }
+  .stat-jauge-ligne { display: none; }
+}
+
+/* ------------------------------------------------------ drapeaux */
+
+.drapeau {
+  display: inline-block;
+  width: 1.35em;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  margin-right: 0.45em;
+  vertical-align: -0.12em;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
 }

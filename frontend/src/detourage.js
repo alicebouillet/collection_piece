@@ -2,140 +2,163 @@
  * Isolation du disque de la pièce sur une photo.
  *
  * Les images de référence de la BCE sont des disques centrés sur fond blanc.
- * Une photo prise à la main ne leur ressemble que de loin : table, ombres,
- * pièce décentrée n'occupant qu'un tiers du cadre. CLIP compare alors surtout
- * des plans de travail. Détourer rapproche les deux, et c'est le geste qui
- * change le plus la qualité de la reconnaissance.
+ * Une photo prise à la main ne leur ressemble que de loin : table, tissu,
+ * ombres, pièce décentrée n'occupant qu'une partie du cadre. Détourer
+ * rapproche les deux, et c'est le geste qui change le plus la qualité de la
+ * reconnaissance.
  *
- * Pas d'OpenCV ici : le cas est facile. Une pièce est un objet compact et
- * contrasté sur un fond à peu près uniforme, donc un seuillage par écart au
- * fond suivi d'une recherche de composante connexe suffit.
+ * La pièce est trouvée par son contour rond (transformée de Hough sur le
+ * gradient), pas par sa couleur : la première version comparait chaque pixel
+ * à la couleur des coins de l'image, ce qui ne marchait que sur un fond uni
+ * et clair. Sur un tissu, un papier imprimé ou un fond sombre, elle gardait
+ * surtout le fond.
+ *
+ * Même algorithme que data/detourage.py, qui prépare les références : les
+ * deux côtés doivent produire des images comparables.
  */
 
-const ANALYSE = 256 // côté de l'image de travail
+const TAILLE = 320 // grand côté de l'image de travail pour la détection
 const SORTIE = 224 // entrée attendue par CLIP
+const PART_CONTOURS = 0.92 // quantile du gradient au-delà duquel un pixel est un contour
 
-/** Médiane des quatre coins : estimation du fond, robuste à une ombre isolée. */
-function couleurFond(data, largeur, hauteur) {
-  const coin = 12
-  const echantillons = []
-
-  for (const [dx, dy] of [[0, 0], [largeur - coin, 0], [0, hauteur - coin], [largeur - coin, hauteur - coin]]) {
-    let r = 0, v = 0, b = 0, n = 0
-    for (let y = dy; y < dy + coin; y++) {
-      for (let x = dx; x < dx + coin; x++) {
-        const i = (y * largeur + x) * 4
-        r += data[i]; v += data[i + 1]; b += data[i + 2]; n++
+/** Flou en boîte séparable, bords à zéro comme np.convolve(mode="same"). */
+function flou(a, w, h, rayon) {
+  const n = 2 * rayon + 1
+  const tmp = new Float32Array(w * h)
+  const out = new Float32Array(w * h)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let somme = 0
+      for (let k = -rayon; k <= rayon; k++) {
+        const yy = y + k
+        if (yy >= 0 && yy < h) somme += a[yy * w + x]
       }
-    }
-    echantillons.push([r / n, v / n, b / n])
-  }
-
-  const median = (k) => {
-    const valeurs = echantillons.map((e) => e[k]).sort((a, b) => a - b)
-    return (valeurs[1] + valeurs[2]) / 2
-  }
-  return [median(0), median(1), median(2)]
-}
-
-/** Composante connexe la plus grande, à partir du centre de l'image. */
-function composantePrincipale(masque, largeur, hauteur) {
-  const vu = new Uint8Array(masque.length)
-  let meilleure = null
-
-  // On part de points répartis au centre : la pièce y est presque toujours.
-  const departs = []
-  for (let fy = 0.35; fy <= 0.65; fy += 0.15) {
-    for (let fx = 0.35; fx <= 0.65; fx += 0.15) {
-      departs.push(Math.round(fy * hauteur) * largeur + Math.round(fx * largeur))
+      tmp[y * w + x] = somme / n
     }
   }
-
-  for (const depart of departs) {
-    if (!masque[depart] || vu[depart]) continue
-
-    const pile = [depart]
-    vu[depart] = 1
-    const pixels = []
-
-    while (pile.length) {
-      const p = pile.pop()
-      pixels.push(p)
-      const x = p % largeur
-      const y = (p - x) / largeur
-
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = x + dx
-        const ny = y + dy
-        if (nx < 0 || ny < 0 || nx >= largeur || ny >= hauteur) continue
-        const q = ny * largeur + nx
-        if (masque[q] && !vu[q]) {
-          vu[q] = 1
-          pile.push(q)
-        }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let somme = 0
+      for (let k = -rayon; k <= rayon; k++) {
+        const xx = x + k
+        if (xx >= 0 && xx < w) somme += tmp[y * w + xx]
       }
+      out[y * w + x] = somme / n
     }
-
-    if (!meilleure || pixels.length > meilleure.length) meilleure = pixels
   }
-
-  return meilleure
+  return out
 }
 
 /**
- * Détecte le disque et renvoie ses coordonnées dans l'image d'origine,
- * ou null si le résultat n'est pas crédible.
+ * Cherche le disque dans une image en niveaux de gris (w×h, valeurs 0–255).
+ * Fonction pure, sans canvas, pour pouvoir la tester hors du navigateur.
+ * Renvoie {cx, cy, rayon} en pixels de cette image, ou null.
  */
+export function detecterCercle(gris, w, h) {
+  const g = flou(gris, w, h, 1)
+  const px = (x, y) => g[Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))]
+
+  // Sobel : colonne de gauche moins colonne de droite, ligne du haut moins ligne du bas.
+  const gx = new Float32Array(w * h)
+  const gy = new Float32Array(w * h)
+  const mag = new Float32Array(w * h)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x
+      gx[i] = px(x - 1, y - 1) + 2 * px(x - 1, y) + px(x - 1, y + 1)
+        - px(x + 1, y - 1) - 2 * px(x + 1, y) - px(x + 1, y + 1)
+      gy[i] = px(x - 1, y - 1) + 2 * px(x, y - 1) + px(x + 1, y - 1)
+        - px(x - 1, y + 1) - 2 * px(x, y + 1) - px(x + 1, y + 1)
+      mag[i] = Math.hypot(gx[i], gy[i])
+    }
+  }
+
+  // Seuil au quantile, interpolé comme np.quantile.
+  const tri = Float32Array.from(mag).sort()
+  const pos = PART_CONTOURS * (tri.length - 1)
+  const bas = Math.floor(pos)
+  const seuil = Math.max(1e-3, tri[bas] + (tri[Math.min(bas + 1, tri.length - 1)] - tri[bas]) * (pos - bas))
+
+  const xs = [], ys = [], dxs = [], dys = []
+  for (let i = 0; i < mag.length; i++) {
+    if (mag[i] > seuil) {
+      xs.push(i % w); ys.push((i - (i % w)) / w)
+      dxs.push(gx[i] / mag[i]); dys.push(gy[i] / mag[i])
+    }
+  }
+  if (xs.length < 20) return null
+
+  const rmin = Math.max(4, Math.floor(Math.min(w, h) * 0.08))
+  const rmax = Math.floor(Math.max(w, h) * 0.5)
+
+  // Chaque contour vote le long de sa normale, dans les deux sens : la pièce
+  // peut être plus claire ou plus sombre que le fond.
+  let acc = new Float32Array(w * h)
+  for (let k = 0; k < xs.length; k++) {
+    const x = xs[k], y = ys[k], dx = dxs[k], dy = dys[k]
+    for (let r = rmin; r <= rmax; r++) {
+      for (const sens of [1, -1]) {
+        const cx = Math.round(x + sens * dx * r)
+        const cy = Math.round(y + sens * dy * r)
+        if (cx >= 0 && cx < w && cy >= 0 && cy < h) acc[cy * w + cx] += 1
+      }
+    }
+  }
+  acc = flou(acc, w, h, 2)
+  let meilleur = 0
+  for (let i = 1; i < acc.length; i++) if (acc[i] > acc[meilleur]) meilleur = i
+  const cx0 = meilleur % w
+  const cy0 = (meilleur - cx0) / w
+
+  // Rayon : à chaque distance du centre, la part du cercle couverte par des
+  // contours orientés vers lui. On retient le plus grand rayon bien couvert,
+  // c'est-à-dire le bord de la pièce plutôt que celui du cœur doré.
+  const hist = new Float32Array(rmax + 3)
+  for (let k = 0; k < xs.length; k++) {
+    const vx = xs[k] - cx0, vy = ys[k] - cy0
+    const dist = Math.hypot(vx, vy)
+    if (Math.abs((vx * dxs[k] + vy * dys[k]) / Math.max(dist, 1e-6)) <= 0.85) continue
+    const d = Math.round(dist)
+    if (d < hist.length) hist[d] += 1
+  }
+  const couverture = new Float32Array(hist.length)
+  let maxi = 0
+  for (let d = rmin; d < hist.length; d++) {
+    const lisse = (hist[d - 1] || 0) + hist[d] + (hist[d + 1] || 0)
+    couverture[d] = lisse / Math.max(2 * Math.PI * d, 1)
+    if (couverture[d] > maxi) maxi = couverture[d]
+  }
+  if (maxi < 0.15) return null
+  let r = rmin
+  for (let d = rmin; d < couverture.length; d++) if (couverture[d] >= 0.5 * maxi) r = d
+
+  return { cx: cx0, cy: cy0, rayon: r }
+}
+
+/** Centre et rayon du disque, en pixels de la photo d'origine, ou null. */
 export function trouverDisque(bitmap) {
+  const e = TAILLE / Math.max(bitmap.width, bitmap.height)
+  const w = Math.max(1, Math.round(bitmap.width * e))
+  const h = Math.max(1, Math.round(bitmap.height * e))
+
   const canvas = document.createElement('canvas')
-  canvas.width = ANALYSE
-  canvas.height = ANALYSE
+  canvas.width = w
+  canvas.height = h
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
-  ctx.drawImage(bitmap, 0, 0, ANALYSE, ANALYSE)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'medium'
+  ctx.drawImage(bitmap, 0, 0, w, h)
+  const { data } = ctx.getImageData(0, 0, w, h)
 
-  const { data } = ctx.getImageData(0, 0, ANALYSE, ANALYSE)
-  const [fr, fv, fb] = couleurFond(data, ANALYSE, ANALYSE)
-
-  const SEUIL = 42 // écart au fond, en distance de Manhattan pondérée
-  const masque = new Uint8Array(ANALYSE * ANALYSE)
-  for (let p = 0; p < masque.length; p++) {
-    const i = p * 4
-    const ecart =
-      Math.abs(data[i] - fr) + Math.abs(data[i + 1] - fv) + Math.abs(data[i + 2] - fb)
-    masque[p] = ecart > SEUIL ? 1 : 0
+  // Niveaux de gris avec les coefficients de Pillow (ITU-R 601).
+  const gris = new Float32Array(w * h)
+  for (let i = 0; i < gris.length; i++) {
+    gris[i] = (data[4 * i] * 299 + data[4 * i + 1] * 587 + data[4 * i + 2] * 114) / 1000
   }
 
-  const pixels = composantePrincipale(masque, ANALYSE, ANALYSE)
-  if (!pixels) return null
-
-  const surface = pixels.length
-  const part = surface / masque.length
-  // Trop petit : du bruit. Trop grand : le fond entier a été pris pour l'objet.
-  if (part < 0.04 || part > 0.92) return null
-
-  let sx = 0, sy = 0
-  for (const p of pixels) {
-    sx += p % ANALYSE
-    sy += (p - (p % ANALYSE)) / ANALYSE
-  }
-  const cx = sx / surface
-  const cy = sy / surface
-
-  // Un disque de même surface donne un rayon plus stable qu'une boîte
-  // englobante, qui serait tirée par le moindre reflet en bordure.
-  const rayon = Math.sqrt(surface / Math.PI)
-
-  const echelleX = bitmap.width / ANALYSE
-  const echelleY = bitmap.height / ANALYSE
-  return {
-    cx: cx * echelleX,
-    cy: cy * echelleY,
-    // La détection travaille sur un carré : une photo 4:3 y est déformée et
-    // le disque devient une ellipse. La surface se reconvertit par la moyenne
-    // géométrique des deux échelles — avec Math.min, le rayon est sous-estimé
-    // d'une dizaine de pour cent et le bord de la pièce se trouve rogné.
-    rayon: rayon * Math.sqrt(echelleX * echelleY),
-  }
+  const disque = detecterCercle(gris, w, h)
+  if (!disque) return null
+  return { cx: disque.cx / e, cy: disque.cy / e, rayon: disque.rayon / e }
 }
 
 /**

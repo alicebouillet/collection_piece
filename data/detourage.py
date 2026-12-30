@@ -3,15 +3,21 @@ Détourage d'une pièce, port Python de frontend/src/detourage.js.
 
 Les deux implémentations doivent produire des images comparables : les
 embeddings du catalogue sont calculés ici, ceux des photos dans le
-navigateur, et la recherche compare les deux. Un détourage différent de
-chaque côté suffirait à décaler les vecteurs.
+navigateur, et la recherche compare les deux.
 
-D'où les choix repris à l'identique de la version navigateur :
-  - fond estimé par la médiane des quatre coins
-  - plus grande composante connexe issue du centre
-  - rayon déduit de la surface, pas de la boîte englobante
-  - masque circulaire sur fond BLANC (les références BCE sont sur blanc)
-  - sortie 224x224, réduction par paliers de moitié
+La pièce est trouvée par son contour rond (transformée de Hough sur le
+gradient), pas par sa couleur : la première version comparait chaque pixel à
+la couleur des coins de l'image, ce qui ne marchait que sur un fond uni et
+clair. Sur un tissu, un papier imprimé ou un fond sombre, elle gardait
+surtout le fond.
+
+Étapes, identiques dans la version navigateur :
+  - image réduite à 320 px de grand côté, en gris, légèrement floutée
+  - gradient de Sobel ; on garde les 8 % de pixels les plus contrastés
+  - chaque pixel vote pour les centres possibles le long de sa normale
+  - au centre retenu, le rayon est le plus grand cercle bien couvert
+    (le bord extérieur, pas la limite du cœur doré)
+  - masque circulaire sur fond BLANC, sortie 224x224
 """
 
 from __future__ import annotations
@@ -21,96 +27,75 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-ANALYSE = 256   # côté de l'image de travail pour la détection
+TAILLE = 320    # grand côté de l'image de travail pour la détection
 SORTIE = 224    # entrée attendue par CLIP
 MARGE = 1.08    # espace laissé autour du disque
-SEUIL = 42      # écart au fond, en distance de Manhattan
+PART_CONTOURS = 0.92   # quantile du gradient au-delà duquel un pixel est un contour
 
 
-def _couleur_fond(a: np.ndarray) -> np.ndarray:
-    """Médiane des quatre coins : robuste à une ombre dans un seul angle."""
-    c = 12
-    h, w = a.shape[:2]
-    coins = [
-        a[0:c, 0:c], a[0:c, w - c:w],
-        a[h - c:h, 0:c], a[h - c:h, w - c:w],
-    ]
-    moyennes = np.array([bloc.reshape(-1, 3).mean(axis=0) for bloc in coins])
-    return np.median(moyennes, axis=0)
+def _flou(a: np.ndarray, rayon: int) -> np.ndarray:
+    """Flou en boîte séparable."""
+    k = np.ones(2 * rayon + 1, dtype=np.float32) / (2 * rayon + 1)
+    a = np.apply_along_axis(lambda v: np.convolve(v, k, mode="same"), 0, a)
+    return np.apply_along_axis(lambda v: np.convolve(v, k, mode="same"), 1, a)
 
 
-def _composante_principale(masque: np.ndarray) -> np.ndarray | None:
-    """
-    Plus grande composante connexe atteinte depuis le centre de l'image.
-
-    Parcours en largeur sur une pile, comme la version JS — scipy.label
-    ferait la même chose en plus court, mais on garde le même comportement
-    des deux côtés plutôt qu'un équivalent « presque pareil ».
-    """
-    h, w = masque.shape
-    vu = np.zeros_like(masque, dtype=bool)
-    meilleure = None
-
-    departs = [
-        (int(fy * h), int(fx * w))
-        for fy in (0.35, 0.50, 0.65)
-        for fx in (0.35, 0.50, 0.65)
-    ]
-
-    for y0, x0 in departs:
-        if not masque[y0, x0] or vu[y0, x0]:
-            continue
-
-        pile = [(y0, x0)]
-        vu[y0, x0] = True
-        pixels = []
-
-        while pile:
-            y, x = pile.pop()
-            pixels.append((y, x))
-            for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                ny, nx = y + dy, x + dx
-                if 0 <= ny < h and 0 <= nx < w and masque[ny, nx] and not vu[ny, nx]:
-                    vu[ny, nx] = True
-                    pile.append((ny, nx))
-
-        if meilleure is None or len(pixels) > len(meilleure):
-            meilleure = pixels
-
-    return np.array(meilleure) if meilleure else None
+def _sobel(g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    p = np.pad(g, 1, mode="edge")
+    h, w = g.shape
+    gx = (p[0:h, 0:w] + 2 * p[1:h + 1, 0:w] + p[2:h + 2, 0:w]
+          - p[0:h, 2:w + 2] - 2 * p[1:h + 1, 2:w + 2] - p[2:h + 2, 2:w + 2])
+    gy = (p[0:h, 0:w] + 2 * p[0:h, 1:w + 1] + p[0:h, 2:w + 2]
+          - p[2:h + 2, 0:w] - 2 * p[2:h + 2, 1:w + 1] - p[2:h + 2, 2:w + 2])
+    return gx, gy
 
 
 def trouver_disque(image: Image.Image) -> tuple[float, float, float] | None:
     """Centre et rayon du disque dans les coordonnées de l'image d'origine."""
-    petite = image.convert("RGB").resize((ANALYSE, ANALYSE), Image.BILINEAR)
-    a = np.asarray(petite, dtype=np.int16)
+    w0, h0 = image.size
+    e = TAILLE / max(w0, h0)
+    w, h = max(1, round(w0 * e)), max(1, round(h0 * e))
+    g = np.asarray(image.convert("L").resize((w, h), Image.BILINEAR), dtype=np.float32)
+    g = _flou(g, 1)
 
-    fond = _couleur_fond(a)
-    ecart = np.abs(a - fond).sum(axis=2)
-    masque = ecart > SEUIL
-
-    pixels = _composante_principale(masque)
-    if pixels is None:
+    gx, gy = _sobel(g)
+    mag = np.hypot(gx, gy)
+    seuil = float(np.quantile(mag, PART_CONTOURS))
+    ys, xs = np.nonzero(mag > max(seuil, 1e-3))
+    if len(xs) < 20:
         return None
+    dx, dy = gx[ys, xs] / mag[ys, xs], gy[ys, xs] / mag[ys, xs]
 
-    surface = len(pixels)
-    part = surface / (ANALYSE * ANALYSE)
-    # Trop petit : du bruit. Trop grand : le fond entier a été pris pour l'objet.
-    if part < 0.04 or part > 0.92:
+    rmin = max(4, int(min(w, h) * 0.08))
+    rmax = int(max(w, h) * 0.5)
+    rayons = np.arange(rmin, rmax + 1, dtype=np.float32)
+
+    # Chaque contour vote le long de sa normale, dans les deux sens : la
+    # pièce peut être plus claire ou plus sombre que le fond.
+    acc = np.zeros((h, w), dtype=np.float32)
+    for sens in (1, -1):
+        cx = np.rint(xs[:, None] + sens * dx[:, None] * rayons[None, :]).astype(int)
+        cy = np.rint(ys[:, None] + sens * dy[:, None] * rayons[None, :]).astype(int)
+        ok = (cx >= 0) & (cx < w) & (cy >= 0) & (cy < h)
+        np.add.at(acc, (cy[ok], cx[ok]), 1)
+    acc = _flou(acc, 2)
+    cy0, cx0 = np.unravel_index(int(np.argmax(acc)), acc.shape)
+
+    # Rayon : à chaque distance du centre, la part du cercle couverte par des
+    # contours orientés vers lui. On retient le plus grand rayon bien couvert,
+    # c'est-à-dire le bord de la pièce plutôt que celui du cœur doré.
+    vx, vy = xs - cx0, ys - cy0
+    dist = np.hypot(vx, vy)
+    aligne = np.abs((vx * dx + vy * dy) / np.maximum(dist, 1e-6)) > 0.85
+    hist = np.bincount(np.rint(dist[aligne]).astype(int), minlength=rmax + 3)[: rmax + 3]
+    hist = np.convolve(hist.astype(np.float32), [1, 1, 1], mode="same")
+    couverture = hist / np.maximum(2 * np.pi * np.arange(len(hist)), 1)
+    couverture[:rmin] = 0
+    if couverture.max() < 0.15:
         return None
+    r = int(np.nonzero(couverture >= 0.5 * couverture.max())[0].max())
 
-    cy, cx = pixels.mean(axis=0)
-    # Rayon du disque de même surface : plus stable qu'une boîte englobante,
-    # qui serait tirée par le moindre reflet en bordure.
-    rayon = float(np.sqrt(surface / np.pi))
-
-    ex = image.width / ANALYSE
-    ey = image.height / ANALYSE
-    # La détection travaille sur un carré : une photo 4:3 y est déformée et
-    # le disque devient une ellipse. La surface se reconvertit par la moyenne
-    # géométrique des deux échelles — avec min(), le rayon est sous-estimé
-    # d'une dizaine de pour cent et le bord de la pièce se trouve rogné.
-    return cx * ex, cy * ey, rayon * float(np.sqrt(ex * ey))
+    return cx0 / e, cy0 / e, r / e
 
 
 def _reduire(image: Image.Image, cote: int) -> Image.Image:
@@ -145,11 +130,11 @@ def detourer(image: Image.Image) -> tuple[Image.Image, bool]:
         cx, cy = image.width / 2, image.height / 2
         r = min(image.width, image.height) / 2
 
-    # Recadrage carré autour du disque, bords blancs si l'on déborde.
-    boite = (int(cx - r), int(cy - r), int(cx + r), int(cy + r))
-    carre = image.crop(boite)
-    if carre.width == 0 or carre.height == 0:
-        carre = image
+    # Recadrage carré autour du disque. Image.crop remplit de noir ce qui
+    # dépasse de la photo : on colle plutôt sur un carré blanc.
+    cote = max(1, int(round(2 * r)))
+    carre = Image.new("RGB", (cote, cote), (255, 255, 255))
+    carre.paste(image, (int(round(r - cx)), int(round(r - cy))))
 
     carre = _reduire(carre, SORTIE)
 
